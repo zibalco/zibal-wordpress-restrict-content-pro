@@ -2,8 +2,16 @@
 if( !defined( 'ZIBAL_SESSION_COOKIE' ) )
     define( 'ZIBAL_SESSION_COOKIE', '_ZIBAL_Session' );
 
+if ( PHP_VERSION_ID >= 80000 ) {
+    require_once __DIR__ . '/traits-zibal-session-php80.php';
+} else {
+    require_once __DIR__ . '/traits-zibal-session-legacy.php';
+}
+
 if ( !class_exists( 'Recursive_ArrayAccess' ) ) {
     class Recursive_ArrayAccess implements ArrayAccess {
+        use ZIBAL_ArrayAccess_Compatibility;
+
         protected $container = array();
         protected $dirty = false;
 
@@ -31,39 +39,13 @@ if ( !class_exists( 'Recursive_ArrayAccess' ) ) {
             return $data;
         }
 
-        #[\ReturnTypeWillChange]
-        public function offsetExists( $offset ): bool {
-            return isset( $this->container[ $offset ] );
-        }
-
-        #[\ReturnTypeWillChange]
-        public function offsetGet( $offset ) {
-            return isset( $this->container[ $offset ] ) ? $this->container[ $offset ] : null;
-        }
-
-        #[\ReturnTypeWillChange]
-        public function offsetSet( $offset, $data ): void {
-            if ( is_array( $data ) ) {
-                $data = new self( $data );
-            }
-            if ( $offset === null ) {
-                $this->container[] = $data;
-            } else {
-                $this->container[ $offset ] = $data;
-            }
-            $this->dirty = true;
-        }
-
-        #[\ReturnTypeWillChange]
-        public function offsetUnset( $offset ): void {
-            unset( $this->container[ $offset ] );
-            $this->dirty = true;
-        }
     }
 }
 
 if ( !class_exists( 'ZIBAL_Session' ) ) {
     final class ZIBAL_Session extends Recursive_ArrayAccess implements Iterator, Countable {
+        use ZIBAL_Iterator_Compatibility;
+
         protected $session_id;
         protected $expires;
         protected $exp_variant;
@@ -189,35 +171,6 @@ if ( !class_exists( 'ZIBAL_Session' ) ) {
             $this->container = array();
         }
 
-        #[\ReturnTypeWillChange]
-        public function current() {
-            return current( $this->container );
-        }
-
-        #[\ReturnTypeWillChange]
-        public function key() {
-            return key( $this->container );
-        }
-
-        #[\ReturnTypeWillChange]
-        public function next(): void {
-            next( $this->container );
-        }
-
-        #[\ReturnTypeWillChange]
-        public function rewind(): void {
-            reset( $this->container );
-        }
-
-        #[\ReturnTypeWillChange]
-        public function valid(): bool {
-            return $this->offsetExists( $this->key() );
-        }
-
-        #[\ReturnTypeWillChange]
-        public function count(): int {
-            return count( $this->container );
-        }
     }
 
     function ZIBAL_Session_cache_expire() {

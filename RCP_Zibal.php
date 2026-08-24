@@ -1,8 +1,9 @@
 <?php
 /*
 Plugin Name: درگاه پرداخت زیبال برای Restrict Content Pro
-Version: 2.0.1
+Version: 2.0.3
 Requires at least: 4.0
+Requires PHP: 5.6
 Description: درگاه پرداخت <a href="http://www.zibal.ir/" target="_blank"> زیبال </a> برای افزونه Restrict Content Pro
 Plugin URI: https://docs.zibal.ir
 Author: zibal

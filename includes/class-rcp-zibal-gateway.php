@@ -25,7 +25,7 @@ if (!class_exists('RCP_Zibal')) {
         #supports
         public function supports($item = '')
         {
-            return;
+            return 'one-time' === $item;
         }
 
         public function __construct()
@@ -221,13 +221,19 @@ if (!class_exists('RCP_Zibal')) {
                 $track_id = sanitize_text_field($result['trackId']);
                 $zibal_payment_data['track_id'] = $track_id;
                 $this->persist_payment_data($track_id, $zibal_payment_data);
+                $this->add_payment_note(
+                    $payment_id,
+                    __('کاربر به درگاه پرداخت زیبال هدایت شد.', 'rcp_zibal'),
+                    $track_id,
+                    __('ارسال به درگاه', 'rcp_zibal')
+                );
 
                 $redirect_url = 'https://gateway.zibal.ir/start/' . rawurlencode($track_id);
                 $this->redirect_to_gateway($redirect_url);
             }
 
             $error_note = $this->build_zibal_error_note($result);
-            $this->add_payment_note($payment_id, $error_note);
+            $this->add_payment_note($payment_id, $error_note, '', __('خطای ایجاد درخواست', 'rcp_zibal'));
             $this->insert_log(__('خطای زیبال', 'rcp_zibal'), $error_note, $subscription_name, $user_id);
 
             wp_die(esc_html($error_note));
@@ -349,14 +355,31 @@ if (!class_exists('RCP_Zibal')) {
                     'status'           => 'complete',
                 );
 
+                if ($membership_id) {
+                    $payment_data['membership_id'] = $membership_id;
+                }
+
                 do_action('RCP_Zibal_Insert_Payment', $payment_data, $user_id);
 
                 $rcp_payments = new RCP_Payments();
                 $stored_payment_id = $this->complete_rcp_payment($rcp_payments, $payment_id, $payment_data);
-                RCP_set_verifications($stored_payment_id, __CLASS__, $track_id);
-                $this->store_successful_payment_details($stored_payment_id, $zibal_success_details);
+                if (!$stored_payment_id) {
+                    $payment_status = 'failed';
+                    $fault = __('پرداخت در زیبال تایید شد، اما ثبت پرداخت در Restrict Content Pro ناموفق بود. لطفاً با پشتیبانی تماس بگیرید.', 'rcp_zibal');
+                    $GLOBALS['zibal_payment_status'] = $payment_status;
+                    $GLOBALS['zibal_fault'] = $fault;
+                    $zibal_transaction['zibal_payment_status'] = $payment_status;
+                    $zibal_transaction['zibal_fault'] = $fault;
+                    $this->add_payment_note($payment_id, $fault, $track_id, __('خطا در ثبت پرداخت', 'rcp_zibal'));
+                    $this->insert_log(__('خطا در ثبت پرداخت', 'rcp_zibal'), $fault, $subscription_name, $user_id);
+                    add_filter('the_content', array($this, 'Zibal_Content_After_Return'));
+                    return;
+                }
 
-                $this->activate_membership_safely($membership_id, $user_id, $subscription_id, $zibal_payment_data);
+                RCP_set_verifications($stored_payment_id, __CLASS__, $track_id);
+                $this->store_successful_payment_details($stored_payment_id, $zibal_success_details, $track_id);
+
+                $this->complete_membership_safely($stored_payment_id, $membership_id, $user_id, $subscription_id, $zibal_payment_data);
 
                 if (defined('RCP_PLUGIN_VERSION') && version_compare(RCP_PLUGIN_VERSION, '2.1.0', '<')) {
                     if (function_exists('rcp_email_subscription_status')) {
@@ -378,7 +401,7 @@ if (!class_exists('RCP_Zibal')) {
             }
 
             if ($payment_status === 'cancelled') {
-                $this->add_payment_note($payment_id, $fault);
+                $this->add_payment_note($payment_id, $fault, $track_id, __('لغو پرداخت', 'rcp_zibal'));
                 $this->insert_log(
                     __('انصراف از پرداخت', 'rcp_zibal'),
                     $fault,
@@ -391,7 +414,7 @@ if (!class_exists('RCP_Zibal')) {
 
             if ($payment_status === 'failed') {
                 $error_note = $this->build_zibal_error_note($result);
-                $this->add_payment_note($payment_id, $error_note);
+                $this->add_payment_note($payment_id, $error_note, $track_id, __('خطای تایید پرداخت', 'rcp_zibal'));
                 $this->insert_log(
                     __('خطا در پرداخت', 'rcp_zibal'),
                     $error_note,
@@ -547,7 +570,7 @@ if (!class_exists('RCP_Zibal')) {
                         'Content-Type' => 'application/json',
                         'User-Agent'   => $user_agent,
                     ),
-                    'body'    => wp_json_encode($parameters),
+                    'body'    => $this->json_encode_compat($parameters),
                     'timeout' => 30,
                     'user-agent' => $user_agent,
                 ));
@@ -579,7 +602,7 @@ if (!class_exists('RCP_Zibal')) {
             curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
             curl_setopt($ch, CURLOPT_TIMEOUT, 30);
             $response = curl_exec($ch);
-            curl_close($ch);
+            unset($ch);
 
             $decoded = json_decode($response);
             if (is_object($decoded)) {
@@ -721,7 +744,26 @@ if (!class_exists('RCP_Zibal')) {
                 return empty($payment_data['track_id']);
             }
 
-            return !empty($payment_data['track_id']) && hash_equals((string) $payment_data['track_id'], (string) $track_id);
+            return !empty($payment_data['track_id']) && $this->hash_equals_compat((string) $payment_data['track_id'], (string) $track_id);
+        }
+
+        private function hash_equals_compat($known_string, $user_string)
+        {
+            if (function_exists('hash_equals')) {
+                return hash_equals($known_string, $user_string);
+            }
+
+            if (strlen($known_string) !== strlen($user_string)) {
+                return false;
+            }
+
+            $result = 0;
+            $length = strlen($known_string);
+            for ($index = 0; $index < $length; $index++) {
+                $result |= ord($known_string[$index]) ^ ord($user_string[$index]);
+            }
+
+            return 0 === $result;
         }
 
         private function get_track_storage_key($track_id)
@@ -789,6 +831,8 @@ if (!class_exists('RCP_Zibal')) {
                 if ($updated !== false) {
                     return $payment_id;
                 }
+
+                return 0;
             }
 
             if (is_object($rcp_payments) && method_exists($rcp_payments, 'insert')) {
@@ -818,7 +862,7 @@ if (!class_exists('RCP_Zibal')) {
             $safe_url = esc_url($redirect_url);
             echo '<!doctype html><html><head><meta charset="utf-8">';
             echo '<meta http-equiv="refresh" content="0;url=' . $safe_url . '">';
-            echo '<script>window.location.replace(' . wp_json_encode($redirect_url) . ');</script>';
+            echo '<script>window.location.replace(' . $this->json_encode_compat($redirect_url) . ');</script>';
             echo '</head><body>';
             echo '<p>در حال انتقال به درگاه پرداخت... <a href="' . $safe_url . '">برای ادامه پرداخت کلیک کنید</a></p>';
             echo '</body></html>';
@@ -858,6 +902,16 @@ if (!class_exists('RCP_Zibal')) {
             }
 
             delete_user_meta($user_id, '_rcp_expired_email_sent');
+        }
+
+        private function complete_membership_safely($payment_id, $membership_id, $user_id, $subscription_id, $zibal_payment_data)
+        {
+            if ($payment_id && function_exists('rcp_complete_registration')) {
+                rcp_complete_registration($payment_id);
+                return;
+            }
+
+            $this->activate_membership_safely($membership_id, $user_id, $subscription_id, $zibal_payment_data);
         }
 
         private function calculate_expiration_date($subscription_id, $zibal_payment_data)
@@ -927,33 +981,70 @@ if (!class_exists('RCP_Zibal')) {
             }
 
             if (!is_array($result)) {
-                return sanitize_textarea_field((string) $result);
-            }
-
-            if (!empty($result['__raw_response'])) {
-                return sanitize_textarea_field((string) $result['__raw_response']);
+                return $this->sanitize_textarea_compat((string) $result);
             }
 
             if (!empty($result['message'])) {
-                return sanitize_textarea_field((string) $result['message']);
+                return $this->sanitize_textarea_compat((string) $result['message']);
+            }
+
+            if (!empty($result['__raw_response'])) {
+                return $this->sanitize_textarea_compat((string) $result['__raw_response']);
             }
 
             if (isset($result['result'])) {
                 return sanitize_text_field((string) $result['result']);
             }
 
-            return sanitize_textarea_field(wp_json_encode($result, JSON_UNESCAPED_UNICODE));
+            return $this->sanitize_textarea_compat($this->json_encode_compat($result, JSON_UNESCAPED_UNICODE));
         }
 
         private function get_user_agent()
         {
-            return 'RCP-Zibal-Plugin/2.0.1; Restrict-Content-Pro-Zibal-Gateway';
+            return 'RCP-Zibal-Plugin/2.0.3; Restrict-Content-Pro-Zibal-Gateway';
+        }
+
+        private function json_encode_compat($value, $options = 0)
+        {
+            if (function_exists('wp_json_encode')) {
+                return wp_json_encode($value, $options);
+            }
+
+            return json_encode($value, $options);
+        }
+
+        private function sanitize_textarea_compat($value)
+        {
+            if (function_exists('sanitize_textarea_field')) {
+                return sanitize_textarea_field($value);
+            }
+
+            $lines = preg_split('/\r\n|\r|\n/', (string) $value);
+            $lines = array_map('sanitize_text_field', $lines);
+            return trim(implode("\n", $lines));
         }
 
         private function get_cancelled_payment_reason()
         {
             $status = isset($_GET['status']) ? sanitize_text_field(wp_unslash($_GET['status'])) : '';
             $success = isset($_GET['success']) ? sanitize_text_field(wp_unslash($_GET['success'])) : '';
+            $provider_message = '';
+
+            foreach (array('message', 'errorMessage', 'error_message') as $message_key) {
+                if (isset($_GET[$message_key]) && $_GET[$message_key] !== '') {
+                    $provider_message = $this->sanitize_textarea_compat(wp_unslash($_GET[$message_key]));
+                    break;
+                }
+            }
+
+            if ($provider_message !== '') {
+                return sprintf(
+                    __('%1$s (status=%2$s success=%3$s)', 'rcp_zibal'),
+                    $provider_message,
+                    $status !== '' ? $status : '-',
+                    $success !== '' ? $success : '-'
+                );
+            }
 
             if ($status !== '' || $success !== '') {
                 return sprintf(__('پرداخت توسط کاربر لغو شد. وضعیت برگشتی زیبال: status=%s success=%s', 'rcp_zibal'), $status !== '' ? $status : '-', $success !== '' ? $success : '-');
@@ -962,7 +1053,7 @@ if (!class_exists('RCP_Zibal')) {
             return __('پرداخت توسط کاربر لغو شد.', 'rcp_zibal');
         }
 
-        private function store_successful_payment_details($payment_id, $details)
+        private function store_successful_payment_details($payment_id, $details, $track_id = '')
         {
             if (!$payment_id || empty($details)) {
                 return;
@@ -984,7 +1075,7 @@ if (!class_exists('RCP_Zibal')) {
             $note[] = __('مبلغ: ', 'rcp_zibal') . $details['amount'];
             $note[] = __('شماره کارت: ', 'rcp_zibal') . $details['card_number'];
             $note[] = __('تاریخ پرداخت: ', 'rcp_zibal') . $details['paid_at'];
-            $this->add_payment_note($payment_id, implode("\n", $note));
+            $this->add_payment_note($payment_id, implode("\n", $note), $track_id, __('پرداخت موفق', 'rcp_zibal'));
         }
 
         private function extract_successful_payment_details($result, $amount, $transaction_id)
@@ -1051,7 +1142,7 @@ if (!class_exists('RCP_Zibal')) {
         private function get_admin_payment_details($payment_id)
         {
             $details = array();
-            $note = $this->get_payment_meta($payment_id, '_zibal_order_note');
+            $note = $this->get_payment_notes($payment_id);
             if ($note !== '' && $note !== null) {
                 $details[__('یادداشت زیبال', 'rcp_zibal')] = $note;
             }
@@ -1059,14 +1150,45 @@ if (!class_exists('RCP_Zibal')) {
             return array_merge($details, $this->get_successful_payment_details($payment_id));
         }
 
-        private function add_payment_note($payment_id, $note)
+        private function add_payment_note($payment_id, $note, $track_id = '', $event = '')
         {
-            $note = sanitize_textarea_field($note);
+            $note = $this->sanitize_textarea_compat($note);
             if (!$payment_id || $note === '') {
                 return;
             }
 
-            $this->insert_payment_meta($payment_id, '_zibal_order_note', $note);
+            $event = sanitize_text_field($event);
+            $track_id = sanitize_text_field($track_id);
+            $history_entry = array();
+            $history_entry[] = '[' . $this->current_datetime_mysql() . '] ' . ($event !== '' ? $event : __('رویداد زیبال', 'rcp_zibal'));
+            if ($track_id !== '') {
+                $history_entry[] = 'trackId: ' . $track_id;
+            }
+            $history_entry[] = $note;
+
+            $this->insert_payment_meta($payment_id, '_zibal_order_note', implode("\n", $history_entry));
+        }
+
+        private function get_payment_notes($payment_id)
+        {
+            if (!$payment_id || !function_exists('rcp_get_payment_meta_db_name')) {
+                return '';
+            }
+
+            global $wpdb;
+            $table = rcp_get_payment_meta_db_name();
+            $rows = $wpdb->get_results($wpdb->prepare("SELECT meta_value FROM {$table} WHERE rcp_payment_id=%d AND meta_key=%s", $payment_id, '_zibal_order_note'));
+            $notes = array();
+
+            foreach ((array) $rows as $row) {
+                $value = is_object($row) && isset($row->meta_value) ? $row->meta_value : (is_array($row) && isset($row['meta_value']) ? $row['meta_value'] : '');
+                $value = $this->sanitize_textarea_compat($value);
+                if ($value !== '') {
+                    $notes[] = $value;
+                }
+            }
+
+            return implode("\n\n", $notes);
         }
 
         private function resolve_payment_id($payment = null)
@@ -1140,7 +1262,7 @@ if (!class_exists('RCP_Zibal')) {
             $wpdb->insert($table, array(
                 'rcp_payment_id' => absint($payment_id),
                 'meta_key'       => sanitize_key($meta_key),
-                'meta_value'     => sanitize_textarea_field($meta_value),
+                'meta_value'     => $this->sanitize_textarea_compat($meta_value),
             ), array('%d', '%s', '%s'));
         }
     }
