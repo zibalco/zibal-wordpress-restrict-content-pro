@@ -845,6 +845,7 @@ if (!class_exists('RCP_Zibal')) {
         private function redirect_to_gateway($redirect_url)
         {
             $redirect_url = esc_url_raw($redirect_url);
+            $referrer_policy = 'origin';
 
             // Remove buffered notices/output before trying to send a Location header.
             // This prevents "headers already sent" when WP_DEBUG_DISPLAY prints notices.
@@ -853,6 +854,8 @@ if (!class_exists('RCP_Zibal')) {
             }
 
             if (!headers_sent()) {
+                // Ask the browser to send only the site's origin as Referer to Zibal.
+                header('Referrer-Policy: ' . $referrer_policy, true);
                 header('Location: ' . $redirect_url, true, 302);
                 exit;
             }
@@ -861,10 +864,11 @@ if (!class_exists('RCP_Zibal')) {
             // Avoid wp_redirect() here because it triggers pluggable.php header warnings after output.
             $safe_url = esc_url($redirect_url);
             echo '<!doctype html><html><head><meta charset="utf-8">';
+            echo '<meta name="referrer" content="' . esc_attr($referrer_policy) . '">';
             echo '<meta http-equiv="refresh" content="0;url=' . $safe_url . '">';
             echo '<script>window.location.replace(' . $this->json_encode_compat($redirect_url) . ');</script>';
             echo '</head><body>';
-            echo '<p>در حال انتقال به درگاه پرداخت... <a href="' . $safe_url . '">برای ادامه پرداخت کلیک کنید</a></p>';
+            echo '<p>در حال انتقال به درگاه پرداخت... <a referrerpolicy="origin" href="' . $safe_url . '">برای ادامه پرداخت کلیک کنید</a></p>';
             echo '</body></html>';
             exit;
         }
